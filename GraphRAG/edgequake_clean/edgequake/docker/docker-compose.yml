@@ -1,0 +1,98 @@
+services:
+  # EdgeQuake API Server
+  edgequake:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: edgequake
+    restart: unless-stopped
+    ports:
+      - "${EDGEQUAKE_PORT:-8080}:8080"
+    environment:
+      - EDGEQUAKE_HOST=0.0.0.0
+      - EDGEQUAKE_PORT=8080
+      - DATABASE_URL=${DATABASE_URL}
+      - RUST_LOG=${RUST_LOG}
+      # Provider settings
+      - EDGEQUAKE_LLM_PROVIDER=${EDGEQUAKE_LLM_PROVIDER}
+      - EDGEQUAKE_EMBEDDING_PROVIDER=${EDGEQUAKE_EMBEDDING_PROVIDER}
+      - EDGEQUAKE_DEFAULT_LLM_PROVIDER=${EDGEQUAKE_DEFAULT_LLM_PROVIDER:-openai}
+      - EDGEQUAKE_DEFAULT_EMBEDDING_PROVIDER=${EDGEQUAKE_DEFAULT_EMBEDDING_PROVIDER:-openai}
+      # OpenRouter/OpenAI configuration - UPDATED VARIABLE NAMES
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL}
+      - OPENAI_LLM_BASE_URL=${OPENAI_LLM_BASE_URL}
+      - OPENAI_EMBEDDING_BASE_URL=${OPENAI_EMBEDDING_BASE_URL}
+      - OPENAI_MODEL=${OPENAI_MODEL:-openai/gpt-4o-mini}
+      - OPENAI_EMBEDDING_MODEL=${OPENAI_EMBEDDING_MODEL:-baai/bge-m3}
+      - EDGEQUAKE_DEFAULT_EMBEDDING_DIMENSION=${EDGEQUAKE_DEFAULT_EMBEDDING_DIMENSION:-1024}
+      - OLLAMA_HOST=${OLLAMA_HOST}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - edgequake-network
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8080/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # EdgeQuake Frontend (Next.js)
+  frontend:
+    build:
+      context: ../../
+      dockerfile: edgequake_webui/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8080
+    container_name: edgequake-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8080
+      - NODE_ENV=production
+    depends_on:
+      - edgequake
+    networks:
+      - edgequake-network
+    healthcheck:
+      test: [ "CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # PostgreSQL with pgvector and Apache AGE extensions
+  postgres:
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
+    container_name: edgequake-postgres
+    restart: unless-stopped
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      - POSTGRES_USER=edgequake
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-edgequake_secret}
+      - POSTGRES_DB=edgequake
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./init-extensions.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - edgequake-network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U edgequake -d edgequake" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  postgres-data:
+    driver: local
+
+networks:
+  edgequake-network:
+    driver: bridge
